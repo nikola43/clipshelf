@@ -1,0 +1,161 @@
+import Foundation
+
+public enum ClipKind: String, Codable, Sendable {
+    case text, link, image, file
+}
+
+public struct Clip: Codable, Identifiable, Equatable, Sendable {
+    public var id = UUID()
+    public var kind: ClipKind
+    /// Plain text, the link, or file paths joined by newlines.
+    public var text: String?
+    public var rtf: Data?
+    /// File name inside the app's images folder.
+    public var imageFile: String?
+    public var fileURLs: [String]?
+    /// Page title and preview image file for links, filled in when link previews are on.
+    public var linkTitle: String?
+    public var previewImageFile: String?
+    public var sourceApp: String?
+    public var sourceName: String?
+    public var date = Date()
+    /// nil means the clip lives in the clipboard history.
+    public var pinboard: String?
+    /// Same content gives the same fingerprint, so copies don't pile up.
+    public var fingerprint: String
+
+    public init(kind: ClipKind, text: String? = nil, rtf: Data? = nil, imageFile: String? = nil,
+                fileURLs: [String]? = nil, fingerprint: String) {
+        self.kind = kind
+        self.text = text
+        self.rtf = rtf
+        self.imageFile = imageFile
+        self.fileURLs = fileURLs
+        self.fingerprint = fingerprint
+    }
+
+    /// Every word of the query must appear in the text, file names or source app.
+    public func matches(_ query: String) -> Bool {
+        let haystack = [text, linkTitle, sourceName, fileURLs?.map { ($0 as NSString).lastPathComponent }.joined(separator: " ")]
+            .compactMap { $0 }
+            .joined(separator: " ")
+        return query.split(whereSeparator: \.isWhitespace).allSatisfy {
+            haystack.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+        }
+    }
+
+    /// RGB (0–1) when the whole clip is a hex colour like #FF6B35, #f63 or FF6B35.
+    public var hexColor: (red: Double, green: Double, blue: Double)? {
+        guard kind == .text, var hex = text?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        let hadHash = hex.hasPrefix("#")
+        if hadHash { hex.removeFirst() }
+        guard hex.allSatisfy(\.isHexDigit), hex.count == 6 || (hadHash && hex.count == 3) else { return nil }
+        if hex.count == 3 { hex = hex.map { "\($0)\($0)" }.joined() }
+        guard let v = UInt32(hex, radix: 16) else { return nil }
+        return (Double(v >> 16 & 0xFF) / 255, Double(v >> 8 & 0xFF) / 255, Double(v & 0xFF) / 255)
+    }
+
+    public static func looksLikeLink(_ s: String) -> Bool {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.contains(where: \.isWhitespace), let url = URL(string: t),
+              let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              url.host?.isEmpty == false else { return false }
+        return true
+    }
+}
+
+/// Clipboard history plus pinboards. History clips (pinboard == nil) are newest first
+/// and trimmed to a limit; pinned clips are copies that never expire.
+/// Mutations return the clips they removed so the caller can delete orphaned image files.
+public struct History: Codable, Equatable, Sendable {
+    public var clips: [Clip] = []
+    public var boards: [String] = []
+
+    public init() {}
+
+    @discardableResult
+    public mutating func add(_ clip: Clip, limit: Int) -> [Clip] {
+        var clip = clip
+        clip.pinboard = nil
+        var removed = clips.filter { $0.pinboard == nil && $0.fingerprint == clip.fingerprint }
+        clips.removeAll { $0.pinboard == nil && $0.fingerprint == clip.fingerprint }
+        clips.insert(clip, at: 0)
+        var kept = 0
+        clips.removeAll { c in
+            guard c.pinboard == nil else { return false }
+            kept += 1
+            if kept > limit { removed.append(c); return true }
+            return false
+        }
+        return removed
+    }
+
+    /// Removes history clips copied before the cutoff. Pinned clips never expire.
+    @discardableResult
+    public mutating func prune(before cutoff: Date) -> [Clip] {
+        let removed = clips.filter { $0.pinboard == nil && $0.date < cutoff }
+        clips.removeAll { $0.pinboard == nil && $0.date < cutoff }
+        return removed
+    }
+
+    /// Changes every clip with this content, history and pinned copies alike.
+    public mutating func updateClips(withFingerprint fingerprint: String, _ change: (inout Clip) -> Void) {
+        for i in clips.indices where clips[i].fingerprint == fingerprint { change(&clips[i]) }
+    }
+
+    public mutating func moveToTop(_ id: UUID) {
+        guard let i = clips.firstIndex(where: { $0.id == id }) else { return }
+        var c = clips.remove(at: i)
+        c.date = Date()
+        clips.insert(c, at: 0)
+    }
+
+    public mutating func addBoard(_ name: String) {
+        if !boards.contains(name) { boards.append(name) }
+    }
+
+    /// Pins a copy of the clip; pinning the same content twice to one board is a no-op.
+    public mutating func pin(_ id: UUID, to board: String) {
+        guard let src = clips.first(where: { $0.id == id }) else { return }
+        addBoard(board)
+        guard !clips.contains(where: { $0.pinboard == board && $0.fingerprint == src.fingerprint }) else { return }
+        var copy = src
+        copy.id = UUID()
+        copy.pinboard = board
+        clips.insert(copy, at: 0)
+    }
+
+    @discardableResult
+    public mutating func remove(_ id: UUID) -> [Clip] {
+        let removed = clips.filter { $0.id == id }
+        clips.removeAll { $0.id == id }
+        return removed
+    }
+
+    @discardableResult
+    public mutating func clearHistory() -> [Clip] {
+        let removed = clips.filter { $0.pinboard == nil }
+        clips.removeAll { $0.pinboard == nil }
+        return removed
+    }
+
+    @discardableResult
+    public mutating func deleteBoard(_ name: String) -> [Clip] {
+        boards.removeAll { $0 == name }
+        let removed = clips.filter { $0.pinboard == name }
+        clips.removeAll { $0.pinboard == name }
+        return removed
+    }
+
+    public func items(in board: String?, matching query: String) -> [Clip] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return clips.filter { $0.pinboard == board && (q.isEmpty || $0.matches(q)) }
+    }
+
+    /// Image files of removed clips that no remaining clip still uses.
+    public func orphanedFiles(_ removed: [Clip]) -> [String] {
+        let files: (Clip) -> [String] = { [$0.imageFile, $0.previewImageFile].compactMap { $0 } }
+        let live = Set(clips.flatMap(files))
+        return Array(Set(removed.flatMap(files)).subtracting(live))
+    }
+}
