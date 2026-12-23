@@ -12,4 +12,6 @@ ZIP="build/Clipshelf-$VERSION.zip"
 rm -f "$ZIP"
 ditto -c -k --keepParent build/Clipshelf.app "$ZIP"
 shasum -a 256 "$ZIP"
+git commit -qm "Release $VERSION" Resources/Info.plist || true
+git push -q
 gh release create "v$VERSION" "$ZIP" --title "Clipshelf $VERSION" --notes-file "${NOTES:-/dev/null}"
