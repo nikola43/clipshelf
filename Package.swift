@@ -8,6 +8,7 @@ let package = Package(
         .target(name: "ClipshelfCore"),
         .executableTarget(name: "Clipshelf", dependencies: ["ClipshelfCore"]),
         .testTarget(name: "ClipshelfCoreTests", dependencies: ["ClipshelfCore"]),
+        .testTarget(name: "ClipshelfTests", dependencies: ["Clipshelf", "ClipshelfCore"]),
     ],
     swiftLanguageModes: [.v5]
 )

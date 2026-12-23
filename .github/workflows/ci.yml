@@ -1,0 +1,24 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode 16
+        run: sudo xcode-select -s /Applications/Xcode_16.4.app || true
+      - run: swift --version
+      - name: Tests
+        run: swift test
+      - name: Tests with AddressSanitizer
+        run: swift test --sanitize=address
+      - name: Build the app (universal, ad hoc)
+        run: UNIVERSAL=1 SIGN_IDENTITY=- ./build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Clipshelf.app
+          path: build/Clipshelf.app

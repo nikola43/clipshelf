@@ -27,8 +27,7 @@ final class HotKey {
 
 enum Paster {
     /// Puts a clip on the pasteboard. Plain drops rich text, and gives paths instead of files.
-    static func copy(_ clip: Clip, plain: Bool, store: ClipStore) {
-        let pb = NSPasteboard.general
+    static func copy(_ clip: Clip, plain: Bool, store: ClipStore, to pb: NSPasteboard = .general) {
         pb.clearContents()
         switch clip.kind {
         case .text, .link:

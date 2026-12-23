@@ -94,7 +94,7 @@ enum Retention: Int, CaseIterable {
 }
 
 final class Settings: ObservableObject {
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
 
     /// Password managers and Keychain. Most also mark copies as concealed, which is skipped anyway.
     static let defaultIgnoredApps = [
@@ -130,7 +130,8 @@ final class Settings: ObservableObject {
     /// Client name → last time it connected, as reported by the MCP initialize request.
     @Published var mcpClients: [String: Date] { didSet { defaults.set(mcpClients, forKey: "mcpClients") } }
 
-    init() {
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         defaults.register(defaults: [
             "runInBackground": true, "soundEffects": true, "pasteToActiveApp": true,
             "retention": Retention.month.rawValue, "showDuringScreenSharing": false, "linkPreviews": false,
@@ -150,9 +151,9 @@ final class Settings: ObservableObject {
         ignoreConfidential = d.bool(forKey: "ignoreConfidential")
         ignoreTransient = d.bool(forKey: "ignoreTransient")
         ignoredApps = d.stringArray(forKey: "ignoredApps") ?? Self.defaultIgnoredApps
-        activateShortcut = Self.loadShortcut("activateShortcut", default: .defaultActivate)
-        nextBoardShortcut = Self.loadShortcut("nextBoardShortcut", default: .defaultNextBoard)
-        previousBoardShortcut = Self.loadShortcut("previousBoardShortcut", default: .defaultPreviousBoard)
+        activateShortcut = Self.loadShortcut(d, "activateShortcut", default: .defaultActivate)
+        nextBoardShortcut = Self.loadShortcut(d, "nextBoardShortcut", default: .defaultNextBoard)
+        previousBoardShortcut = Self.loadShortcut(d, "previousBoardShortcut", default: .defaultPreviousBoard)
         quickPasteModifier = ModifierChoice(rawValue: d.string(forKey: "quickPasteModifier") ?? "") ?? .command
         plainTextModifier = ModifierChoice(rawValue: d.string(forKey: "plainTextModifier") ?? "") ?? .shift
         mcpEnabled = d.bool(forKey: "mcpEnabled")
@@ -175,8 +176,8 @@ final class Settings: ObservableObject {
         defaults.set(s.flatMap { try? JSONEncoder().encode($0) } ?? Data(), forKey: key)
     }
 
-    private static func loadShortcut(_ key: String, default value: Shortcut) -> Shortcut? {
-        guard let data = UserDefaults.standard.data(forKey: key) else { return value }
+    private static func loadShortcut(_ d: UserDefaults, _ key: String, default value: Shortcut) -> Shortcut? {
+        guard let data = d.data(forKey: key) else { return value }
         return try? JSONDecoder().decode(Shortcut.self, from: data)
     }
 }

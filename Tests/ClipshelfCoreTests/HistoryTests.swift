@@ -97,3 +97,83 @@ final class HistoryTests: XCTestCase {
         XCTAssertNil(text("color #FF6B35").hexColor)
     }
 }
+
+final class HistoryEdgeTests: XCTestCase {
+    func clip(_ text: String) -> Clip { Clip(kind: .text, text: text, fingerprint: "t:" + text) }
+
+    func testCodableRoundTripKeepsEverything() throws {
+        var h = History()
+        var c = Clip(kind: .link, text: "https://a.b", rtf: Data([1, 2]), fingerprint: "t:x")
+        c.linkTitle = "Title"; c.sourceApp = "com.x"; c.sourceName = "X"
+        _ = h.add(c, limit: 10)
+        h.addBoard("B"); h.pin(c.id, to: "B")
+        let back = try JSONDecoder().decode(History.self, from: JSONEncoder().encode(h))
+        XCTAssertEqual(back.boards, ["B"])
+        XCTAssertEqual(back.clips.count, 2)
+        XCTAssertEqual(back.clips.first { $0.pinboard == nil }?.linkTitle, "Title")
+        XCTAssertEqual(back.clips.first { $0.pinboard == nil }?.rtf, Data([1, 2]))
+    }
+
+    func testAddBoardIgnoresDuplicatesAndBlankNames() {
+        var h = History()
+        h.addBoard("Work"); h.addBoard("Work"); h.addBoard("   ")
+        XCTAssertEqual(h.boards, ["Work"])
+    }
+
+    func testPinCreatesTheBoardButNotForUnknownClipsOrBlankNames() {
+        var h = History()
+        let c = clip("a")
+        _ = h.add(c, limit: 10)
+        h.pin(UUID(), to: "B")
+        h.pin(c.id, to: "  ")
+        XCTAssertEqual(h.clips.count, 1)
+        XCTAssertEqual(h.boards, [])
+        h.pin(c.id, to: " New ")
+        XCTAssertEqual(h.boards, ["New"])
+        XCTAssertEqual(h.items(in: "New", matching: "").count, 1)
+    }
+
+    func testRemovingAPinnedCopyKeepsTheHistoryOne() {
+        var h = History()
+        let c = clip("a")
+        _ = h.add(c, limit: 10)
+        h.addBoard("B"); h.pin(c.id, to: "B")
+        let pinned = h.items(in: "B", matching: "")[0]
+        _ = h.remove(pinned.id)
+        XCTAssertEqual(h.items(in: nil, matching: "").count, 1)
+        XCTAssertEqual(h.items(in: "B", matching: "").count, 0)
+    }
+
+    func testMatchesAcrossFieldsAndAccents() {
+        var c = Clip(kind: .file, text: "/tmp/Résumé Final.pdf", fileURLs: ["/tmp/Résumé Final.pdf"], fingerprint: "f")
+        c.sourceName = "Finder"
+        XCTAssertTrue(c.matches("resume final"))
+        XCTAssertTrue(c.matches("finder"))
+        XCTAssertTrue(c.matches(""))
+        XCTAssertTrue(c.matches("   "))
+        XCTAssertFalse(c.matches("resume missing"))
+    }
+
+    func testLimitOfOneKeepsNewest() {
+        var h = History()
+        _ = h.add(clip("a"), limit: 1)
+        let removed = h.add(clip("b"), limit: 1)
+        XCTAssertEqual(h.items(in: nil, matching: "").map(\.text), ["b"])
+        XCTAssertEqual(removed.map(\.text), ["a"])
+    }
+
+    func testLinkDetectionEdgeCases() {
+        XCTAssertTrue(Clip.looksLikeLink("  https://example.com/a?b=c  "))
+        XCTAssertFalse(Clip.looksLikeLink("https://example.com and more words"))
+        XCTAssertFalse(Clip.looksLikeLink("example"))
+        XCTAssertFalse(Clip.looksLikeLink(""))
+        XCTAssertFalse(Clip.looksLikeLink("https://a.com\nhttps://b.com"))
+    }
+
+    func testHexColorEdgeCases() {
+        XCTAssertNil(clip("#GGGGGG").hexColor)
+        XCTAssertNil(clip("#12345").hexColor)
+        XCTAssertNil(clip("123").hexColor, "3 bare digits is a number, not a colour")
+        XCTAssertNotNil(clip("  #abc  ").hexColor)
+    }
+}

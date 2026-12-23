@@ -14,9 +14,9 @@ final class ClipStore: ObservableObject {
     private var pendingSave: DispatchWorkItem?
     private let thumbs = NSCache<NSString, NSImage>()
 
-    init() {
-        // CLIPSHELF_HOME points at another data folder, e.g. demo data for screenshots.
-        let dir = ProcessInfo.processInfo.environment["CLIPSHELF_HOME"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+    /// `directory` (or CLIPSHELF_HOME) points at another data folder, e.g. for tests or demo screenshots.
+    init(directory: URL? = nil) {
+        let dir = directory ?? ProcessInfo.processInfo.environment["CLIPSHELF_HOME"].map { URL(fileURLWithPath: $0, isDirectory: true) }
             ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent("Clipshelf", isDirectory: true)
         imagesDir = dir.appendingPathComponent("images", isDirectory: true)

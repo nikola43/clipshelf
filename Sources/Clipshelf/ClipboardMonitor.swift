@@ -4,7 +4,12 @@ import LinkPresentation
 
 /// Watches the general pasteboard. macOS has no change notification, so it polls changeCount.
 final class ClipboardMonitor {
-    private let pasteboard = NSPasteboard.general
+    let pasteboard: NSPasteboard
+    /// The app the copy came from; tests replace it.
+    var frontmostApp: () -> (id: String?, name: String?) = {
+        let app = NSWorkspace.shared.frontmostApplication
+        return (app?.bundleIdentifier, app?.localizedName)
+    }
     private let store: ClipStore
     private let settings: Settings
     private var lastChange: Int
@@ -22,7 +27,8 @@ final class ClipboardMonitor {
     /// ponytail: a count cap even for "Forever", so memory and the JSON file stay bounded.
     private static let hardLimit = 20_000
 
-    init(store: ClipStore, settings: Settings) {
+    init(store: ClipStore, settings: Settings, pasteboard: NSPasteboard = .general) {
+        self.pasteboard = pasteboard
         self.store = store
         self.settings = settings
         lastChange = pasteboard.changeCount
@@ -48,18 +54,18 @@ final class ClipboardMonitor {
         lastChange = pasteboard.changeCount
     }
 
-    private func poll() {
+    func poll() {
         guard pasteboard.changeCount != lastChange else { return }
         lastChange = pasteboard.changeCount
         guard !settings.paused else { return }
         let types = Set(pasteboard.types ?? [])
         if settings.ignoreConfidential, !types.isDisjoint(with: Self.confidentialTypes) { return }
         if settings.ignoreTransient, !types.isDisjoint(with: Self.transientTypes) { return }
-        let front = NSWorkspace.shared.frontmostApplication
-        if let id = front?.bundleIdentifier, settings.ignoredApps.contains(id) { return }
+        let front = frontmostApp()
+        if let id = front.id, settings.ignoredApps.contains(id) { return }
         guard var clip = capture() else { return }
-        clip.sourceApp = front?.bundleIdentifier
-        clip.sourceName = front?.localizedName
+        clip.sourceApp = front.id
+        clip.sourceName = front.name
         store.update { $0.add(clip, limit: Self.hardLimit) }
         prune()
         if clip.kind == .link, settings.linkPreviews { fetchPreview(for: clip) }

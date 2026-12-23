@@ -13,6 +13,7 @@
   <a href="https://github.com/nikola43/clipshelf/releases/latest"><img src="https://img.shields.io/github/v/release/nikola43/clipshelf?style=flat-square&color=7856F2" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/macOS-14%2B-1F9EB3?style=flat-square&logo=apple&logoColor=white" alt="macOS 14 or later">
   <img src="https://img.shields.io/badge/Swift-6-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift 6">
+  <a href="https://github.com/nikola43/clipshelf/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/nikola43/clipshelf/ci.yml?style=flat-square&label=tests" alt="Tests"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-444?style=flat-square" alt="MIT licence"></a>
 </p>
 
@@ -108,7 +109,7 @@ Needs Xcode 16 or later (Swift 6).
 ```sh
 git clone https://github.com/nikola43/clipshelf.git
 cd clipshelf
-swift test               # core tests: history, pinboards, search, colours
+swift test               # 82 tests, see docs/TESTING.md
 ./build.sh --install     # builds Clipshelf.app and copies it to /Applications
 ```
 

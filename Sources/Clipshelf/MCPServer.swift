@@ -11,8 +11,12 @@ final class MCPServer: ObservableObject {
     private let monitor: ClipboardMonitor
     private var listener: NWListener?
     private var token = ""
+    private let fixedToken: String?
 
-    init(store: ClipStore, settings: Settings, monitor: ClipboardMonitor) {
+    /// `token` replaces the Keychain token, for tests.
+    init(store: ClipStore, settings: Settings, monitor: ClipboardMonitor, token: String? = nil) {
+        fixedToken = token
+        self.token = token ?? ""
         self.store = store
         self.settings = settings
         self.monitor = monitor
@@ -24,11 +28,11 @@ final class MCPServer: ObservableObject {
         listener = nil
         error = nil
         guard settings.mcpEnabled else { return }
-        guard let port = NWEndpoint.Port(rawValue: UInt16(clamping: settings.mcpPort)), settings.mcpPort > 1023 else {
+        guard (1024...65535).contains(settings.mcpPort), let port = NWEndpoint.Port(rawValue: UInt16(settings.mcpPort)) else {
             error = "Choose a port between 1024 and 65535"
             return
         }
-        token = MCPToken.current()
+        token = fixedToken ?? MCPToken.current()
         let params = NWParameters.tcp
         params.requiredInterfaceType = .loopback
         params.allowLocalEndpointReuse = true
@@ -73,25 +77,31 @@ final class MCPServer: ObservableObject {
     }
 
     private func respond(_ c: NWConnection, _ req: HTTPRequest) {
-        guard req.path == "/mcp" else { return send(c, 404, nil) }
-        if let origin = req.headers["origin"], !Self.isLocal(origin: origin) { return send(c, 403, nil) }
-        guard Self.constantTimeEqual(req.headers["authorization"] ?? "", "Bearer " + token) else {
-            return send(c, 401, nil, extra: "WWW-Authenticate: Bearer\r\n")
+        let r = response(to: req)
+        send(c, r.status, r.body, extra: r.extra)
+    }
+
+    /// The HTTP status, JSON body and extra headers for one request.
+    func response(to req: HTTPRequest) -> (status: Int, body: Data?, extra: String) {
+        guard req.path == "/mcp" else { return (404, nil, "") }
+        if let origin = req.headers["origin"], !Self.isLocal(origin: origin) { return (403, nil, "") }
+        guard !token.isEmpty, Self.constantTimeEqual(req.headers["authorization"] ?? "", "Bearer " + token) else {
+            return (401, nil, "WWW-Authenticate: Bearer\r\n")
         }
-        guard req.method == "POST" else { return send(c, 405, nil, extra: "Allow: POST\r\n") }
+        guard req.method == "POST" else { return (405, nil, "Allow: POST\r\n") }
         guard let message = try? JSONSerialization.jsonObject(with: req.body) as? [String: Any],
               let method = message["method"] as? String else {
-            return send(c, 400, Self.json(["jsonrpc": "2.0", "id": NSNull(),
-                                           "error": ["code": -32700, "message": "Parse error"]]))
+            return (400, Self.json(["jsonrpc": "2.0", "id": NSNull(),
+                                    "error": ["code": -32700, "message": "Parse error"]]), "")
         }
-        guard let id = message["id"] else { return send(c, 202, nil) } // notification
+        guard let id = message["id"] else { return (202, nil, "") } // notification
         let params = message["params"] as? [String: Any] ?? [:]
         var reply: [String: Any] = ["jsonrpc": "2.0", "id": id]
         switch handle(method, params) {
         case .success(let result): reply["result"] = result
         case .failure(let e): reply["error"] = ["code": e.code, "message": e.message]
         }
-        send(c, 200, Self.json(reply))
+        return (200, Self.json(reply), "")
     }
 
     private func send(_ c: NWConnection, _ status: Int, _ body: Data?, extra: String = "") {
@@ -217,7 +227,7 @@ final class MCPServer: ObservableObject {
             return text(history.boards.map { ["name": $0, "clips": history.items(in: $0, matching: "").count] })
         case "copy_to_clipboard":
             guard let c = clip(args) else { return failure("No clip with that id") }
-            Paster.copy(c, plain: args["plain_text"] as? Bool ?? false, store: store)
+            Paster.copy(c, plain: args["plain_text"] as? Bool ?? false, store: store, to: monitor.pasteboard)
             monitor.ignoreCurrentChange()
             return text(["copied": c.id.uuidString])
         default:
@@ -260,7 +270,8 @@ struct HTTPRequest {
             guard let colon = line.firstIndex(of: ":") else { continue }
             headers[line[..<colon].lowercased()] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
         }
-        let length = Int(headers["content-length"] ?? "0") ?? 0
+        // Clamped: a negative length would crash prefix(), and this runs before the token check.
+        let length = max(0, Int(headers["content-length"] ?? "0") ?? 0)
         let body = data[end.upperBound...]
         guard body.count >= length else { return nil }
         method = String(parts[0])

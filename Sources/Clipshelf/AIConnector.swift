@@ -28,9 +28,9 @@ enum AIConnector {
         let errorDescription: String?
     }
 
-    static func connect(_ tool: AITool, url: String, token: String) throws -> String {
+    static func connect(_ tool: AITool, url: String, token: String,
+                        home: String = FileManager.default.homeDirectoryForCurrentUser.path) throws -> String {
         let auth = "Bearer " + token
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
         switch tool {
         case .claudeCode:
             guard let claude = find("claude") else {
@@ -95,7 +95,8 @@ enum AIConnector {
                 if !skipping { kept.append(line) }
             }
             var text = kept.joined(separator: "\n").trimmingCharacters(in: .newlines)
-            text += "\n\n[mcp_servers.clipshelf]\nurl = \"\(url)\"\nhttp_headers = { Authorization = \"\(auth)\" }\n"
+            if !text.isEmpty { text += "\n\n" }
+            text += "[mcp_servers.clipshelf]\nurl = \"\(url)\"\nhttp_headers = { Authorization = \"\(auth)\" }\n"
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try text.write(to: file, atomically: true, encoding: .utf8)
             return "Added Clipshelf to Codex. Start a new Codex session to use it."

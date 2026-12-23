@@ -110,13 +110,16 @@ public struct History: Codable, Equatable, Sendable {
         clips.insert(c, at: 0)
     }
 
+    /// Names are trimmed; blank names are ignored.
     public mutating func addBoard(_ name: String) {
-        if !boards.contains(name) { boards.append(name) }
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty, !boards.contains(name) { boards.append(name) }
     }
 
     /// Pins a copy of the clip; pinning the same content twice to one board is a no-op.
     public mutating func pin(_ id: UUID, to board: String) {
-        guard let src = clips.first(where: { $0.id == id }) else { return }
+        let board = board.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !board.isEmpty, let src = clips.first(where: { $0.id == id }) else { return }
         addBoard(board)
         guard !clips.contains(where: { $0.pinboard == board && $0.fingerprint == src.fingerprint }) else { return }
         var copy = src
