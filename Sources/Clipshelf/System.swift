@@ -2,16 +2,25 @@ import AppKit
 import Carbon.HIToolbox
 import ClipshelfCore
 
-/// One global hotkey through Carbon, the only public API for system-wide shortcuts without Accessibility.
+/// A global hotkey through Carbon, the only public API for system-wide shortcuts without Accessibility.
 final class HotKey {
     private var ref: EventHotKeyRef?
-    private static var action: (() -> Void)?
+    private let id: UInt32
+    private static var actions: [UInt32: () -> Void] = [:]
+    private static var installed = false
 
     init(action: @escaping () -> Void) {
-        HotKey.action = action
+        id = UInt32(Self.actions.count + 1)
+        Self.actions[id] = action
+        guard !Self.installed else { return }
+        Self.installed = true
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
-            DispatchQueue.main.async { HotKey.action?() }
+        InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
+            var key = EventHotKeyID()
+            GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                              nil, MemoryLayout<EventHotKeyID>.size, nil, &key)
+            let id = key.id
+            DispatchQueue.main.async { HotKey.actions[id]?() }
             return noErr
         }, 1, &spec, nil, nil)
     }
@@ -20,7 +29,7 @@ final class HotKey {
         if let ref { UnregisterEventHotKey(ref) }
         ref = nil
         guard let shortcut else { return }
-        let id = EventHotKeyID(signature: OSType(0x434C_5348), id: 1) // "CLSH"
+        let id = EventHotKeyID(signature: OSType(0x434C_5348), id: id) // "CLSH"
         RegisterEventHotKey(UInt32(shortcut.keyCode), shortcut.carbonModifiers, id, GetApplicationEventTarget(), 0, &ref)
     }
 }
@@ -55,6 +64,9 @@ enum Paster {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
     }
 
+    /// Marks Clipshelf's own ⌘V, so Paste Stack doesn't treat it as the user's.
+    static let eventMarker: Int64 = 0x434C_5348
+
     /// Sends ⌘V to the frontmost app. A private event source keeps held keys (like Shift) out of it.
     static func sendPaste() {
         let source = CGEventSource(stateID: .privateState)
@@ -63,6 +75,8 @@ enum Paster {
         let up = CGEvent(keyboardEventSource: source, virtualKey: v, keyDown: false)
         down?.flags = .maskCommand
         up?.flags = .maskCommand
+        down?.setIntegerValueField(.eventSourceUserData, value: eventMarker)
+        up?.setIntegerValueField(.eventSourceUserData, value: eventMarker)
         down?.post(tap: .cgAnnotatedSessionEventTap)
         up?.post(tap: .cgAnnotatedSessionEventTap)
     }

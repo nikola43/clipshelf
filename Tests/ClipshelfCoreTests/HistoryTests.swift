@@ -177,3 +177,103 @@ final class HistoryEdgeTests: XCTestCase {
         XCTAssertNotNil(clip("  #abc  ").hexColor)
     }
 }
+
+final class NiceToHaveTests: XCTestCase {
+    func text(_ t: String, app: String? = nil) -> Clip {
+        var c = Clip(kind: .text, text: t, fingerprint: "t:" + t)
+        c.sourceApp = app; c.sourceName = app.map { $0.uppercased() }
+        return c
+    }
+
+    func file(_ path: String) -> Clip { Clip(kind: .file, text: path, fileURLs: [path], fingerprint: "f:" + path) }
+
+    func testCategories() {
+        XCTAssertTrue(ClipCategory.text.contains(text("hello")))
+        XCTAssertFalse(ClipCategory.text.contains(text("#FF0000")))
+        XCTAssertTrue(ClipCategory.colors.contains(text("#FF0000")))
+        XCTAssertTrue(ClipCategory.links.contains(Clip(kind: .link, text: "https://a.b", fingerprint: "l")))
+        XCTAssertTrue(ClipCategory.images.contains(Clip(kind: .image, imageFile: "x.png", fingerprint: "i")))
+        XCTAssertTrue(ClipCategory.images.contains(file("/a/photo.JPG")))
+        XCTAssertTrue(ClipCategory.images.contains(file("/a/clip.mp4")))
+        XCTAssertFalse(ClipCategory.files.contains(file("/a/photo.jpg")))
+        XCTAssertTrue(ClipCategory.files.contains(file("/a/report.pdf")))
+        XCTAssertTrue(ClipCategory.files.contains(Clip(kind: .file, text: "", fileURLs: ["/a.jpg", "/b.jpg"], fingerprint: "m")))
+    }
+
+    func testItemsFilterByCategoryAppAndQuery() {
+        var h = History()
+        for c in [text("alpha", app: "com.notes"), text("beta", app: "com.mail"), text("#00FF00", app: "com.notes"), file("/x/report.pdf")] {
+            _ = h.add(c, limit: 100)
+        }
+        XCTAssertEqual(h.items(in: nil, matching: "", app: "com.notes").count, 2)
+        XCTAssertEqual(h.items(in: nil, matching: "", category: .text, app: "com.notes").map(\.text), ["alpha"])
+        XCTAssertEqual(h.items(in: nil, matching: "beta", category: .text).count, 1)
+        XCTAssertEqual(h.items(in: nil, matching: "", category: .files).count, 1)
+        XCTAssertEqual(h.items(in: nil, matching: "", category: .images).count, 0)
+    }
+
+    func testSourceAppsMostUsedFirst() {
+        var h = History()
+        for (t, a) in [("1", "com.b"), ("2", "com.a"), ("3", "com.a"), ("4", nil)] { _ = h.add(text(t, app: a), limit: 100) }
+        XCTAssertEqual(h.sourceApps().map(\.id), ["com.a", "com.b"])
+        XCTAssertEqual(h.sourceApps().first?.name, "COM.A")
+        XCTAssertEqual(h.sourceApps(limit: 1).count, 1)
+    }
+
+    func testEditText() {
+        var h = History()
+        var link = Clip(kind: .link, text: "https://a.com", rtf: Data([1]), fingerprint: "t:a")
+        link.linkTitle = "A"; link.previewImageFile = "p.png"
+        _ = h.add(link, limit: 10)
+        let removed = h.editText(link.id, to: "plain words now", fingerprint: "t:new")
+        let c = h.clips[0]
+        XCTAssertEqual(c.text, "plain words now")
+        XCTAssertEqual(c.kind, .text)
+        XCTAssertNil(c.rtf); XCTAssertNil(c.linkTitle); XCTAssertNil(c.previewImageFile)
+        XCTAssertEqual(c.fingerprint, "t:new")
+        XCTAssertEqual(c.id, link.id)
+        XCTAssertEqual(h.orphanedFiles(removed), ["p.png"])
+        h.editText(link.id, to: "https://b.com", fingerprint: "t:b")
+        XCTAssertEqual(h.clips[0].kind, .link)
+    }
+
+    func testEditRefusesBlankTextImagesAndFiles() {
+        var h = History()
+        let t = text("keep")
+        let img = Clip(kind: .image, imageFile: "i.png", fingerprint: "i")
+        _ = h.add(t, limit: 10); _ = h.add(img, limit: 10)
+        XCTAssertTrue(h.editText(t.id, to: "  \n", fingerprint: "x").isEmpty)
+        XCTAssertTrue(h.editText(img.id, to: "text", fingerprint: "x").isEmpty)
+        XCTAssertTrue(h.editText(UUID(), to: "text", fingerprint: "x").isEmpty)
+        XCTAssertEqual(h.clips.first { $0.id == t.id }?.text, "keep")
+    }
+
+    func testRenameBoard() {
+        var h = History()
+        let c = text("a")
+        _ = h.add(c, limit: 10)
+        h.addBoard("Old"); h.addBoard("Other"); h.pin(c.id, to: "Old")
+        XCTAssertFalse(h.renameBoard("Old", to: "Other"))
+        XCTAssertFalse(h.renameBoard("Old", to: "   "))
+        XCTAssertFalse(h.renameBoard("Missing", to: "X"))
+        XCTAssertTrue(h.renameBoard("Old", to: "Old"))
+        XCTAssertTrue(h.renameBoard("Old", to: " New "))
+        XCTAssertEqual(h.boards, ["New", "Other"])
+        XCTAssertEqual(h.items(in: "New", matching: "").count, 1)
+        XCTAssertEqual(h.items(in: "Old", matching: "").count, 0)
+    }
+
+    func testCombined() {
+        XCTAssertNil(Clip.combined([]))
+        let a = text("a")
+        XCTAssertEqual(Clip.combined([a]), a)
+        XCTAssertEqual(Clip.combined([text("one"), text("two")])?.text, "one\ntwo")
+        let files = Clip.combined([file("/a"), file("/b")])
+        XCTAssertEqual(files?.kind, .file)
+        XCTAssertEqual(files?.fileURLs, ["/a", "/b"])
+        let mixed = Clip.combined([text("x"), Clip(kind: .image, imageFile: "i", fingerprint: "i"), file("/f")])
+        XCTAssertEqual(mixed?.kind, .text)
+        XCTAssertEqual(mixed?.text, "x\n/f")
+        XCTAssertNil(Clip.combined([Clip(kind: .image, imageFile: "i", fingerprint: "i"), Clip(kind: .image, imageFile: "j", fingerprint: "j")]))
+    }
+}

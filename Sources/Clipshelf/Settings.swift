@@ -54,6 +54,7 @@ struct Shortcut: Codable, Equatable {
     static let defaultActivate = Shortcut(keyCode: UInt16(kVK_ANSI_V), modifiers: [.command, .shift], key: "V")
     static let defaultNextBoard = Shortcut(keyCode: UInt16(kVK_RightArrow), modifiers: [.command], key: "→")
     static let defaultPreviousBoard = Shortcut(keyCode: UInt16(kVK_LeftArrow), modifiers: [.command], key: "←")
+    static let defaultPasteStack = Shortcut(keyCode: UInt16(kVK_ANSI_C), modifiers: [.command, .shift], key: "C")
 }
 
 enum ModifierChoice: String, CaseIterable, Identifiable {
@@ -121,6 +122,7 @@ final class Settings: ObservableObject {
     @Published var activateShortcut: Shortcut? { didSet { saveShortcut(activateShortcut, "activateShortcut") } }
     @Published var nextBoardShortcut: Shortcut? { didSet { saveShortcut(nextBoardShortcut, "nextBoardShortcut") } }
     @Published var previousBoardShortcut: Shortcut? { didSet { saveShortcut(previousBoardShortcut, "previousBoardShortcut") } }
+    @Published var pasteStackShortcut: Shortcut? { didSet { saveShortcut(pasteStackShortcut, "pasteStackShortcut") } }
     @Published var quickPasteModifier: ModifierChoice { didSet { save(quickPasteModifier.rawValue, "quickPasteModifier") } }
     @Published var plainTextModifier: ModifierChoice { didSet { save(plainTextModifier.rawValue, "plainTextModifier") } }
 
@@ -154,6 +156,7 @@ final class Settings: ObservableObject {
         activateShortcut = Self.loadShortcut(d, "activateShortcut", default: .defaultActivate)
         nextBoardShortcut = Self.loadShortcut(d, "nextBoardShortcut", default: .defaultNextBoard)
         previousBoardShortcut = Self.loadShortcut(d, "previousBoardShortcut", default: .defaultPreviousBoard)
+        pasteStackShortcut = Self.loadShortcut(d, "pasteStackShortcut", default: .defaultPasteStack)
         quickPasteModifier = ModifierChoice(rawValue: d.string(forKey: "quickPasteModifier") ?? "") ?? .command
         plainTextModifier = ModifierChoice(rawValue: d.string(forKey: "plainTextModifier") ?? "") ?? .shift
         mcpEnabled = d.bool(forKey: "mcpEnabled")
@@ -165,6 +168,7 @@ final class Settings: ObservableObject {
         activateShortcut = .defaultActivate
         nextBoardShortcut = .defaultNextBoard
         previousBoardShortcut = .defaultPreviousBoard
+        pasteStackShortcut = .defaultPasteStack
         quickPasteModifier = .command
         plainTextModifier = .shift
     }

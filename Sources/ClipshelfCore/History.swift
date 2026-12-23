@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 
 public enum ClipKind: String, Codable, Sendable {
     case text, link, image, file
@@ -55,12 +56,49 @@ public struct Clip: Codable, Identifiable, Equatable, Sendable {
         return (Double(v >> 16 & 0xFF) / 255, Double(v >> 8 & 0xFF) / 255, Double(v & 0xFF) / 255)
     }
 
+    /// A single copied image or video file, which the shelf shows as a picture.
+    public var isMediaFile: Bool {
+        guard kind == .file, let paths = fileURLs, paths.count == 1,
+              let type = UTType(filenameExtension: (paths[0] as NSString).pathExtension) else { return false }
+        return type.conforms(to: .image) || type.conforms(to: .movie)
+    }
+
+    /// Several clips as one: all files stay files; anything else becomes their texts on separate lines.
+    /// Images have no text, so they're left out of a mixed selection. nil when nothing is left.
+    public static func combined(_ clips: [Clip]) -> Clip? {
+        if clips.count == 1 { return clips[0] }
+        if !clips.isEmpty, clips.allSatisfy({ $0.kind == .file }) {
+            let paths = clips.flatMap { $0.fileURLs ?? [] }
+            return Clip(kind: .file, text: paths.joined(separator: "\n"), fileURLs: paths, fingerprint: "combined")
+        }
+        let texts = clips.compactMap { $0.kind == .image ? nil : $0.text }
+        guard !texts.isEmpty else { return nil }
+        return Clip(kind: .text, text: texts.joined(separator: "\n"), fingerprint: "combined")
+    }
+
     public static func looksLikeLink(_ s: String) -> Bool {
         let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.contains(where: \.isWhitespace), let url = URL(string: t),
               let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
               url.host?.isEmpty == false else { return false }
         return true
+    }
+}
+
+/// The shelf's type filter.
+public enum ClipCategory: String, CaseIterable, Sendable {
+    case text, links, images, files, colors
+
+    public var label: String { rawValue.capitalized }
+
+    public func contains(_ c: Clip) -> Bool {
+        switch self {
+        case .text: return c.kind == .text && c.hexColor == nil
+        case .links: return c.kind == .link
+        case .images: return c.kind == .image || c.isMediaFile
+        case .files: return c.kind == .file && !c.isMediaFile
+        case .colors: return c.hexColor != nil
+        }
     }
 }
 
@@ -150,9 +188,52 @@ public struct History: Codable, Equatable, Sendable {
         return removed
     }
 
-    public func items(in board: String?, matching query: String) -> [Clip] {
+    public func items(in board: String?, matching query: String,
+                      category: ClipCategory? = nil, app: String? = nil) -> [Clip] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return clips.filter { $0.pinboard == board && (q.isEmpty || $0.matches(q)) }
+        return clips.filter {
+            $0.pinboard == board && (q.isEmpty || $0.matches(q))
+                && (category?.contains($0) ?? true) && (app == nil || $0.sourceApp == app)
+        }
+    }
+
+    /// Apps that clips came from, most clips first: (bundle id, name).
+    public func sourceApps(limit: Int = 12) -> [(id: String, name: String)] {
+        var counts: [String: (name: String, count: Int)] = [:]
+        for c in clips {
+            guard let id = c.sourceApp else { continue }
+            counts[id, default: (c.sourceName ?? id, 0)].count += 1
+        }
+        return counts.sorted { ($0.value.count, $1.value.name) > ($1.value.count, $0.value.name) }
+            .prefix(limit).map { ($0.key, $0.value.name) }
+    }
+
+    /// Replaces a text or link clip's text. Rich text and link previews no longer match it, so they go;
+    /// the old clip is returned so its unused preview image gets deleted.
+    @discardableResult
+    public mutating func editText(_ id: UUID, to text: String, fingerprint: String) -> [Clip] {
+        guard let i = clips.firstIndex(where: { $0.id == id }), clips[i].kind != .image, clips[i].kind != .file,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, clips[i].text != text else { return [] }
+        let old = clips[i]
+        clips[i].text = text
+        clips[i].kind = Clip.looksLikeLink(text) ? .link : .text
+        clips[i].rtf = nil
+        clips[i].linkTitle = nil
+        clips[i].previewImageFile = nil
+        clips[i].fingerprint = fingerprint
+        return [old]
+    }
+
+    /// Renames a pinboard and moves its clips. False if the new name is blank or taken.
+    @discardableResult
+    public mutating func renameBoard(_ old: String, to new: String) -> Bool {
+        let new = new.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let i = boards.firstIndex(of: old), !new.isEmpty else { return false }
+        if new == old { return true }
+        guard !boards.contains(new) else { return false }
+        boards[i] = new
+        for j in clips.indices where clips[j].pinboard == old { clips[j].pinboard = new }
+        return true
     }
 
     /// Image files of removed clips that no remaining clip still uses.

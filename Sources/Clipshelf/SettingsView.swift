@@ -238,6 +238,9 @@ struct ShortcutsPane: View {
                 LabeledContent("Open Clipshelf") {
                     ShortcutRecorder(shortcut: $settings.activateShortcut, needsModifier: true)
                 }
+                LabeledContent("Start or stop Paste Stack") {
+                    ShortcutRecorder(shortcut: $settings.pasteStackShortcut, needsModifier: true)
+                }
             }
             Section {
                 LabeledContent("Show next pinboard") { ShortcutRecorder(shortcut: $settings.nextBoardShortcut) }

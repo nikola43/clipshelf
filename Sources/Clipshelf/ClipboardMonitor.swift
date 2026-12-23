@@ -15,6 +15,8 @@ final class ClipboardMonitor {
     private var lastChange: Int
     private var timer: Timer?
     private var pruneTimer: Timer?
+    /// Every new copy, after it's saved (Paste Stack collects them).
+    var onCapture: ((Clip) -> Void)?
 
     /// Markers apps put on copies (nspasteboard.org convention).
     private static let confidentialTypes: Set<NSPasteboard.PasteboardType> = Set([
@@ -67,6 +69,7 @@ final class ClipboardMonitor {
         clip.sourceApp = front.id
         clip.sourceName = front.name
         store.update { $0.add(clip, limit: Self.hardLimit) }
+        onCapture?(clip)
         prune()
         if clip.kind == .link, settings.linkPreviews { fetchPreview(for: clip) }
     }

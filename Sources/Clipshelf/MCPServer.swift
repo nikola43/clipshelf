@@ -167,6 +167,8 @@ final class MCPServer: ObservableObject {
             "inputSchema": ["type": "object", "properties": [
                 "query": ["type": "string", "description": "Words that must all appear. Leave empty to list everything."],
                 "pinboard": ["type": "string", "description": "Pinboard name. Leave out for the clipboard history."],
+                "type": ["type": "string", "enum": ClipCategory.allCases.map(\.rawValue),
+                         "description": "Only this type of clip."],
                 "limit": ["type": "integer", "minimum": 1, "maximum": 100, "default": 20],
             ]],
             "annotations": ["readOnlyHint": true],
@@ -212,7 +214,12 @@ final class MCPServer: ObservableObject {
             let limit = min(max(args["limit"] as? Int ?? 20, 1), 100)
             let board = args["pinboard"] as? String
             if let board, !history.boards.contains(board) { return failure("No pinboard named \(board)") }
-            let items = history.items(in: board, matching: args["query"] as? String ?? "").prefix(limit)
+            var category: ClipCategory?
+            if let type = args["type"] as? String {
+                guard let c = ClipCategory(rawValue: type) else { return failure("Unknown type \(type)") }
+                category = c
+            }
+            let items = history.items(in: board, matching: args["query"] as? String ?? "", category: category).prefix(limit)
             return text(items.map { summary($0, maxText: 500) })
         case "get_clip":
             guard let c = clip(args) else { return failure("No clip with that id") }

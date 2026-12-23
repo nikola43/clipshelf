@@ -33,6 +33,10 @@ Press **⇧⌘V** in any app and your clipboard history slides up from the botto
 
 - **Every kind of copy.** Text, links, images and files, each on its own card with a live preview.
 - **Rich previews.** Photos and videos show as thumbnails (videos with their length), colour codes like `#FF6B35` become swatches, and links can show the page's title and image.
+- **Paste Stack.** Press **⇧⌘C**, copy several things, then each **⌘V** pastes the next one in the order you copied them. Great for filling in forms.
+- **Quick preview.** Press **Space** on a card to see it full size: whole text, photos, videos that play, PDFs.
+- **Edit and combine.** Fix a typo in a copied text before pasting it, or ⌘-click several cards and paste them together.
+- **Filters.** Narrow the shelf to text, links, images, files or colours, or to one app.
 - **Pinboards.** Keep snippets, brand colours or addresses on named boards that never expire.
 - **Instant search.** Start typing as soon as the shelf opens. Every word must match; case and accents don't matter.
 - **Paste your way.** Into the app you're using or just onto the clipboard, with or without formatting. Drag any card into another app.
@@ -59,16 +63,19 @@ Clipshelf lives in the menu bar. Requires macOS 14 Sonoma or later, on Apple sil
 | Keys | In the shelf |
 | --- | --- |
 | **⇧⌘V** | Open or close the shelf, from any app |
+| **⇧⌘C** | Start or stop Paste Stack, from any app |
 | Type | Search |
 | **← →** | Choose a card |
 | **Return** or double-click | Paste |
 | **⇧ Return** | Paste as plain text |
 | **⌘1 … ⌘9** | Quick paste one of the first nine cards |
 | **Tab** / **⇧Tab** or **⌘→** / **⌘←** | Next / previous pinboard |
+| **Space** | Preview the card full size |
+| **⌘-click** / **⇧-click** | Select several cards; **Return** pastes them together |
 | **⌘⌫** | Delete the card |
 | **Esc** | Close |
 
-Right-click a card to pin it, paste it as plain text or delete it. All of these keys can be changed in Settings.
+Right-click a card to preview, edit, pin, paste as plain text or delete it. Right-click a pinboard to rename it. All of these keys can be changed in Settings.
 
 ## Settings
 
@@ -85,7 +92,7 @@ Turn on **Settings → MCP & AI Tools** and Clipshelf runs an [MCP](https://mode
 
 | Tool | What it does |
 | --- | --- |
-| `search_clipboard` | Search history or a pinboard, newest first |
+| `search_clipboard` | Search history or a pinboard, newest first, optionally by type |
 | `get_clip` | One clip in full: text, file paths or the image itself |
 | `list_pinboards` | Pinboard names and sizes |
 | `copy_to_clipboard` | Put a clip back on the clipboard |
@@ -109,7 +116,7 @@ Needs Xcode 16 or later (Swift 6).
 ```sh
 git clone https://github.com/nikola43/clipshelf.git
 cd clipshelf
-swift test               # 82 tests, see docs/TESTING.md
+swift test               # 103 tests, see docs/TESTING.md
 ./build.sh --install     # builds Clipshelf.app and copies it to /Applications
 ```
 

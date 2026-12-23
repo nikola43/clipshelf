@@ -187,6 +187,12 @@ final class MCPServerTests: SandboxTestCase {
         XCTAssertNotNil(fox[0]["source_app"] == nil ? "ok" : nil)
     }
 
+    func testSearchByType() throws {
+        let links = try XCTUnwrap(try json(tool("search_clipboard", ["type": "links"]).text) as? [[String: Any]])
+        XCTAssertEqual(links.map { $0["kind"] as? String }, ["link"])
+        XCTAssertTrue(try tool("search_clipboard", ["type": "nonsense"]).isError)
+    }
+
     func testSearchLimitIsClamped() throws {
         for i in 0..<150 { store.update { h in h.add(Clip(kind: .text, text: "item \(i)", fingerprint: "t:i\(i)"), limit: 1000) } }
         XCTAssertEqual((try json(tool("search_clipboard", ["limit": 1000]).text) as? [Any])?.count, 100)

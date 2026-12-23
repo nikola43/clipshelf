@@ -10,16 +10,28 @@ import SwiftUI
 final class PanelModel: ObservableObject {
     let store: ClipStore
     let settings: Settings
-    @Published var query = "" { didSet { selection = 0 } }
-    @Published var board: String? { didSet { selection = 0 } }
+    @Published var query = "" { didSet { filtersChanged() } }
+    @Published var board: String? { didSet { filtersChanged() } }
+    @Published var category: ClipCategory? { didSet { filtersChanged() } }
+    /// Bundle id of the app to show clips from.
+    @Published var app: String? { didSet { filtersChanged() } }
     @Published var selection = 0
+    /// Cards picked with ⌘-click or ⇧-click, pasted together.
+    @Published var marked: Set<UUID> = []
     @Published var namingBoard = false
     @Published var newBoardName = ""
+    /// The pinboard being renamed, while namingBoard.
+    @Published var renamingBoard: String?
+    @Published var editing: Clip?
+    @Published var editText = ""
     @Published var focusToken = UUID()
     private var pendingPin: UUID?
     var onPaste: ((Clip, Bool) -> Void)?
     var onOpenSettings: (() -> Void)?
     var onClearHistory: (() -> Void)?
+    var onPreview: (() -> Void)?
+    var onTogglePasteStack: (() -> Void)?
+    var pasteStackActive: () -> Bool = { false }
     private var forward: [AnyCancellable] = []
 
     init(store: ClipStore, settings: Settings) {
@@ -31,14 +43,76 @@ final class PanelModel: ObservableObject {
         ]
     }
 
-    var items: [Clip] { store.history.items(in: board, matching: query) }
+    var items: [Clip] { store.history.items(in: board, matching: query, category: category, app: app) }
     var boards: [String] { store.history.boards }
+
+    private func filtersChanged() {
+        selection = 0
+        marked = []
+    }
 
     func reset() {
         query = ""
+        category = nil
+        app = nil
         selection = 0
+        marked = []
         namingBoard = false
+        renamingBoard = nil
+        editing = nil
         focusToken = UUID()
+    }
+
+    var selectedClip: Clip? {
+        let list = items
+        return list.indices.contains(selection) ? list[selection] : nil
+    }
+
+    /// Plain click selects; ⌘-click adds or removes a card; ⇧-click picks a range.
+    func click(_ index: Int, modifiers: NSEvent.ModifierFlags) {
+        let list = items
+        guard list.indices.contains(index) else { return }
+        if modifiers.contains(.command) {
+            if marked.isEmpty, list.indices.contains(selection) { marked.insert(list[selection].id) }
+            if marked.contains(list[index].id) { marked.remove(list[index].id) } else { marked.insert(list[index].id) }
+        } else if modifiers.contains(.shift) {
+            let range = min(selection, index)...max(selection, index)
+            marked.formUnion(range.filter { list.indices.contains($0) }.map { list[$0].id })
+        } else {
+            marked = []
+        }
+        selection = index
+    }
+
+    /// Return: the marked cards together, or the selected one.
+    func pasteSelection(plain: Bool) {
+        guard !marked.isEmpty else { return paste(at: selection, plain: plain) }
+        if let combined = Clip.combined(items.filter { marked.contains($0.id) }) { onPaste?(combined, plain) }
+    }
+
+    func startEdit(_ clip: Clip) {
+        guard clip.kind == .text || clip.kind == .link else { return }
+        editText = clip.text ?? ""
+        editing = clip
+    }
+
+    func saveEdit() {
+        guard let clip = editing else { return }
+        let text = editText
+        store.update { $0.editText(clip.id, to: text, fingerprint: "t:" + sha256(Data(text.utf8))) }
+        cancelEdit()
+    }
+
+    func cancelEdit() {
+        editing = nil
+        focusToken = UUID()
+    }
+
+    func startRename(_ board: String) {
+        pendingPin = nil
+        renamingBoard = board
+        newBoardName = board
+        namingBoard = true
     }
 
     func move(_ delta: Int) {
@@ -82,6 +156,12 @@ final class PanelModel: ObservableObject {
     func commitNewBoard() {
         let name = newBoardName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return cancelNaming() }
+        if let old = renamingBoard {
+            var renamed = false
+            store.update { h in renamed = h.renameBoard(old, to: name); return [] }
+            if renamed, board == old { board = name }
+            return cancelNaming()
+        }
         let pin = pendingPin
         store.update { h in
             h.addBoard(name)
@@ -93,6 +173,7 @@ final class PanelModel: ObservableObject {
 
     func cancelNaming() {
         namingBoard = false
+        renamingBoard = nil
         pendingPin = nil
         focusToken = UUID()
     }
@@ -116,7 +197,9 @@ final class PanelController: NSObject, NSWindowDelegate {
     private let settings: Settings
     private let monitor: ClipboardMonitor
     private let panel: KeyPanel
+    private let preview: PreviewController
     private var keyMonitor: Any?
+    private var followSelection: AnyCancellable?
     /// For screenshots (--show-shelf): stay open when another window takes focus.
     var keepOpen = false
 
@@ -125,6 +208,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         self.settings = settings
         self.monitor = monitor
         model = PanelModel(store: store, settings: settings)
+        preview = PreviewController(store: store)
         panel = KeyPanel(contentRect: NSRect(x: 0, y: 0, width: 1200, height: Self.shelfHeight),
                          styleMask: [.nonactivatingPanel, .borderless],
                          backing: .buffered, defer: true)
@@ -139,6 +223,22 @@ final class PanelController: NSObject, NSWindowDelegate {
         panel.delegate = self
         panel.contentView = NSHostingView(rootView: ShelfView(model: model))
         model.onPaste = { [weak self] clip, plain in self?.paste(clip, plain: plain) }
+        model.onPreview = { [weak self] in self?.togglePreview() }
+        // The preview follows the selection while it's open.
+        followSelection = model.$selection.receive(on: RunLoop.main).sink { [weak self] _ in
+            guard let self, self.preview.isVisible else { return }
+            self.showPreview()
+        }
+    }
+
+    func togglePreview() {
+        preview.isVisible ? preview.close() : showPreview()
+    }
+
+    private func showPreview() {
+        guard let clip = model.selectedClip else { return preview.close() }
+        if preview.shown == clip.id { return }
+        preview.show(clip, above: panel.frame, sharing: panel.sharingType)
     }
 
     func toggle() {
@@ -168,6 +268,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     }
 
     func hide() {
+        preview.close()
         panel.orderOut(nil)
         if let m = keyMonitor { NSEvent.removeMonitor(m) }
         keyMonitor = nil
@@ -181,6 +282,11 @@ final class PanelController: NSObject, NSWindowDelegate {
     private func handle(_ event: NSEvent) -> NSEvent? {
         let mods = event.modifierFlags.intersection(Shortcut.relevant)
         let plain = mods.contains(settings.plainTextModifier.flag)
+        if model.editing != nil {
+            if event.keyCode == UInt16(kVK_Escape) { model.cancelEdit(); return nil }
+            if event.keyCode == UInt16(kVK_Return), mods == .command { model.saveEdit(); return nil }
+            return event
+        }
         if model.namingBoard {
             if event.keyCode == UInt16(kVK_Escape) { model.cancelNaming(); return nil }
             return event
@@ -188,10 +294,12 @@ final class PanelController: NSObject, NSWindowDelegate {
         if settings.nextBoardShortcut?.matches(event) == true { model.cycleBoard(1); return nil }
         if settings.previousBoardShortcut?.matches(event) == true { model.cycleBoard(-1); return nil }
         switch Int(event.keyCode) {
-        case kVK_Escape: hide()
+        case kVK_Escape:
+            if preview.isVisible { preview.close() } else if !model.marked.isEmpty { model.marked = [] } else { hide() }
+        case kVK_Space where model.query.isEmpty && mods.isEmpty: togglePreview()
         case kVK_RightArrow, kVK_DownArrow: model.move(1)
         case kVK_LeftArrow, kVK_UpArrow: model.move(-1)
-        case kVK_Return, kVK_ANSI_KeypadEnter: model.paste(at: model.selection, plain: plain)
+        case kVK_Return, kVK_ANSI_KeypadEnter: model.pasteSelection(plain: plain)
         case kVK_Tab: model.cycleBoard(mods.contains(.shift) ? -1 : 1)
         case kVK_Delete where mods.contains(.command): model.deleteSelected()
         default:
@@ -237,12 +345,15 @@ struct ShelfView: View {
     @ObservedObject var model: PanelModel
     @FocusState private var searchFocused: Bool
     @FocusState private var nameFocused: Bool
+    @FocusState private var editorFocused: Bool
 
     var body: some View {
         let items = model.items
         VStack(spacing: 14) {
             topBar
-            if items.isEmpty {
+            if model.editing != nil {
+                editor
+            } else if items.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: !model.query.isEmpty ? "magnifyingglass" : model.board == nil ? "list.clipboard" : "pin")
                         .font(.system(size: 42, weight: .light))
@@ -256,13 +367,14 @@ struct ShelfView: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(spacing: 16) {
                             ForEach(Array(items.enumerated()), id: \.element.id) { index, clip in
-                                ClipCard(clip: clip, store: model.store, selected: index == model.selection, index: index,
+                                ClipCard(clip: clip, store: model.store, selected: index == model.selection,
+                                         marked: model.marked.contains(clip.id), index: index,
                                          quickKey: model.settings.quickPasteModifier.symbol)
                                     .id(clip.id)
                                     .onTapGesture(count: 2) {
                                         model.paste(at: index, plain: NSEvent.modifierFlags.contains(model.settings.plainTextModifier.flag))
                                     }
-                                    .onTapGesture { model.selection = index }
+                                    .onTapGesture { model.click(index, modifiers: NSEvent.modifierFlags) }
                                     .contextMenu { menu(for: clip, at: index) }
                             }
                         }
@@ -285,15 +397,37 @@ struct ShelfView: View {
         .onAppear { searchFocused = true }
         .onChange(of: model.focusToken) { _, _ in searchFocused = true }
         .onChange(of: model.namingBoard) { _, naming in if naming { nameFocused = true } }
+        .onChange(of: model.editing) { _, e in if e != nil { editorFocused = true } }
+    }
+
+    private var editor: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TextEditor(text: $model.editText)
+                .font(.body)
+                .scrollContentBackground(.hidden)
+                .padding(8)
+                .background(RoundedRectangle(cornerRadius: 10).fill(.primary.opacity(0.07)))
+                .focused($editorFocused)
+            HStack {
+                Text("⌘↩ saves · Esc cancels").foregroundStyle(.secondary)
+                Spacer()
+                Button("Cancel") { model.cancelEdit() }
+                Button("Save") { model.saveEdit() }
+                    .disabled(model.editText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(.horizontal, 20)
     }
 
     private var emptyTitle: String {
         if !model.query.isEmpty { return "No matches for “\(model.query)”" }
+        if model.category != nil || model.app != nil { return "Nothing matches these filters" }
         return model.board == nil ? "Your clipboard history is empty" : "This pinboard is empty"
     }
 
     private var emptyText: String {
         if !model.query.isEmpty { return "Try fewer words, or press ⇥ to search another pinboard." }
+        if model.category != nil || model.app != nil { return "Clear a filter next to the search field to see more." }
         return model.board == nil
             ? "Copy text, links, images or files in any app and they show up here."
             : "Right-click a card and choose Pin to to keep it here for good."
@@ -304,19 +438,32 @@ struct ShelfView: View {
             Spacer()
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                if let c = model.category { filterToken(c.label) { model.category = nil } }
+                if let app = model.app { filterToken(appName(app)) { model.app = nil } }
                 TextField("Search", text: $model.query)
                     .textFieldStyle(.plain)
                     .frame(width: 160)
                     .focused($searchFocused)
+                filterMenu
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .background(Capsule().fill(.primary.opacity(0.08)))
 
+            if !model.marked.isEmpty {
+                HStack(spacing: 6) {
+                    Text("\(model.marked.count) selected · ↩ pastes all")
+                    Button { model.marked = [] } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.borderless).accessibilityLabel("Clear selection")
+                }
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(Capsule().fill(Color.accentColor.opacity(0.25)))
+            }
             chip("Clipboard", icon: "clock.arrow.circlepath", selected: model.board == nil) { model.board = nil }
             ForEach(model.boards, id: \.self) { name in
                 chip(name, icon: "pin", selected: model.board == name) { model.board = name }
                     .contextMenu {
+                        Button("Rename…") { model.startRename(name) }
                         let count = model.store.history.items(in: name, matching: "").count
                         Button("Delete Pinboard “\(name)” and Its \(count) Items", role: .destructive) {
                             model.deleteBoard(name)
@@ -324,7 +471,7 @@ struct ShelfView: View {
                     }
             }
             if model.namingBoard {
-                TextField("Pinboard name", text: $model.newBoardName)
+                TextField(model.renamingBoard == nil ? "Pinboard name" : "New name", text: $model.newBoardName)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 150)
                     .focused($nameFocused)
@@ -342,6 +489,7 @@ struct ShelfView: View {
         .overlay(alignment: .trailing) {
             Menu {
                 Button(model.settings.paused ? "Resume Capturing" : "Pause Capturing") { model.settings.paused.toggle() }
+                Button(model.pasteStackActive() ? "Stop Paste Stack" : "Start Paste Stack") { model.onTogglePasteStack?() }
                 Button("Settings…") { model.onOpenSettings?() }
                 Divider()
                 Button("Clear History…") { model.onClearHistory?() }
@@ -372,11 +520,62 @@ struct ShelfView: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
+    private var filterMenu: some View {
+        Menu {
+            Picker("Type", selection: $model.category) {
+                Text("All Types").tag(ClipCategory?.none)
+                ForEach(ClipCategory.allCases, id: \.self) { Text($0.label).tag(ClipCategory?.some($0)) }
+            }
+            .pickerStyle(.inline)
+            Picker("App", selection: $model.app) {
+                Text("All Apps").tag(String?.none)
+                ForEach(model.store.history.sourceApps(), id: \.id) { app in
+                    Text(app.name).tag(String?.some(app.id))
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Image(systemName: model.category == nil && model.app == nil
+                  ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Filter by type or app")
+        .accessibilityLabel("Filter")
+    }
+
+    private func filterToken(_ title: String, clear: @escaping () -> Void) -> some View {
+        Button(action: clear) {
+            HStack(spacing: 3) {
+                Text(title).lineLimit(1)
+                Image(systemName: "xmark").font(.caption2.weight(.bold))
+            }
+            .padding(.horizontal, 7).padding(.vertical, 2)
+            .background(Capsule().fill(Color.accentColor.opacity(0.3)))
+        }
+        .buttonStyle(.plain)
+        .help("Remove filter")
+    }
+
+    private func appName(_ id: String) -> String {
+        model.store.history.sourceApps(limit: 100).first { $0.id == id }?.name ?? id
+    }
+
     @ViewBuilder
     private func menu(for clip: Clip, at index: Int) -> some View {
+        if model.marked.count > 1, model.marked.contains(clip.id) {
+            Button("Paste \(model.marked.count) Items") { model.pasteSelection(plain: false) }
+            Divider()
+        }
         Button("Paste") { model.paste(at: index, plain: false) }
         Button("Paste as Plain Text") { model.paste(at: index, plain: true) }
             .disabled(clip.kind == .image)
+        Divider()
+        Button("Preview") { model.selection = index; model.onPreview?() }
+        if clip.kind == .text || clip.kind == .link {
+            Button("Edit…") { model.startEdit(clip) }
+        }
         Divider()
         Menu("Pin to") {
             ForEach(model.boards.filter { $0 != clip.pinboard }, id: \.self) { name in
@@ -398,6 +597,7 @@ struct ClipCard: View {
     let clip: Clip
     let store: ClipStore
     let selected: Bool
+    var marked = false
     let index: Int
     let quickKey: String
     @State private var hovered = false
@@ -425,6 +625,16 @@ struct ClipCard: View {
                 .strokeBorder(selected ? Color.accentColor : .primary.opacity(hovered ? 0.35 : 0.1),
                               lineWidth: selected ? 3 : 1)
         )
+        .overlay(alignment: .topLeading) {
+            if marked {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.title2)
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(.white, Color.accentColor)
+                    .offset(x: -6, y: -6)
+                    .accessibilityLabel("Selected")
+            }
+        }
         .shadow(color: .black.opacity(selected || hovered ? 0.35 : 0.2), radius: selected || hovered ? 8 : 4, y: 2)
         .scaleEffect(selected || hovered ? 1.0 : 0.98)
         .offset(y: hovered && !selected ? -3 : 0)
@@ -432,8 +642,10 @@ struct ClipCard: View {
         .animation(.easeOut(duration: 0.12), value: hovered)
         .onHover { hovered = $0 }
         .onDrag { dragItem }
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isButton)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel([kindLabel, clip.oneLine, clip.sourceName, marked ? "selected" : nil]
+            .compactMap { $0 }.joined(separator: ", "))
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityHint("Double-click or press Return to paste")
     }
 

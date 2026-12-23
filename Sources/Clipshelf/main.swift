@@ -13,8 +13,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         p.model.onClearHistory = { [weak self] in self?.eraseHistory() }
         return p
     }()
+    private lazy var pasteStack = PasteStackController(store: store, settings: settings, monitor: monitor)
     private var statusItem: NSStatusItem!
     private var hotKey: HotKey?
+    private var stackHotKey: HotKey?
     private var settingsWindow: NSWindow?
     private var welcomeWindow: NSWindow?
     private var initialPane: SettingsPane = .general
@@ -27,12 +29,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.delegate = self
         statusItem.menu = menu
 
+        monitor.onCapture = { [weak self] in self?.pasteStack.captured($0) }
         monitor.start()
         hotKey = HotKey { [weak self] in self?.panel.toggle() }
+        stackHotKey = HotKey { [weak self] in self?.pasteStack.toggle() }
+        panel.model.onTogglePasteStack = { [weak self] in self?.panel.hide(); self?.pasteStack.toggle() }
+        panel.model.pasteStackActive = { [weak self] in self?.pasteStack.stack.isActive ?? false }
 
         // @Published fires before the value is stored, so each reaction runs on the next turn of the run loop.
         observers = [
             settings.$activateShortcut.receive(on: RunLoop.main).sink { [weak self] in self?.hotKey?.register($0) },
+            settings.$pasteStackShortcut.receive(on: RunLoop.main).sink { [weak self] in self?.stackHotKey?.register($0) },
             settings.$runInBackground.receive(on: RunLoop.main).sink { [weak self] in self?.applyDockIcon($0) },
             settings.$retention.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in self?.monitor.prune() },
             settings.$mcpEnabled.combineLatest(settings.$mcpPort).receive(on: RunLoop.main)
@@ -76,6 +83,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(withTitle: settings.paused ? "Resume Capturing" : "Pause Capturing",
                      action: #selector(togglePause), keyEquivalent: "")
+        let stack = menu.addItem(withTitle: pasteStack.stack.isActive ? "Stop Paste Stack" : "Start Paste Stack",
+                                 action: #selector(togglePasteStack), keyEquivalent: "")
+        if let s = settings.pasteStackShortcut { stack.title += " (\(s.display))" }
         menu.addItem(.separator())
         menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         menu.addItem(withTitle: "Erase History…", action: #selector(eraseHistory), keyEquivalent: "")
@@ -108,6 +118,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func togglePause() { settings.paused.toggle() }
+
+    @objc private func togglePasteStack() { pasteStack.toggle() }
 
     @objc private func openSettings() {
         if settingsWindow == nil {
